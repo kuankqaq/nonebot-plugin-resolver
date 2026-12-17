@@ -22,7 +22,7 @@ from nonebot.plugin import PluginMetadata
 from nonebot.rule import to_me
 
 from .config import Config
-from .media import image
+from .media import image, download_x_video
 # noinspection PyUnresolvedReferences
 from .constants import COMMON_HEADER, URL_TYPE_CODE_DICT, DOUYIN_VIDEO, GENERAL_REQ_LINK, XHS_REQ_LINK, DY_TOUTIAO_INFO, \
     BILIBILI_HEADER, NETEASE_API_CN, NETEASE_TEMP_API, NETEASE_TEMP_API_FALLBACK, VIDEO_MAX_MB, \
@@ -742,19 +742,19 @@ async def twitter(bot: Bot, event: MessageEvent):
     # 海外服务器判断
     proxy = None if IS_OVERSEA else resolver_proxy
 
-    # 图片
-    if x_url_res.endswith(".jpg") or x_url_res.endswith(".png"):
-        res = await download_img(x_url_res, '', proxy)
-    else:
-        # 视频
-        res = await download_video(x_url_res, proxy)
-    aio_task_res = auto_determine_send_type(int(bot.self_id), res)
+    if urlparse(x_url_res).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+        await bot.send(event, image(x_url_res))
+        return
 
-    # 发送异步后的数据
-    await send_forward_both(bot, event, aio_task_res)
-
-    # 清除垃圾
-    os.unlink(res)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "twitter.mp4"
+        try:
+            await download_x_video(x_url_res, path, proxy)
+        except (httpx.HTTPError, OSError, ValueError, asyncio.TimeoutError) as exc:
+            logger.warning(f"X 视频下载或校验失败：{type(exc).__name__}")
+            await twit.finish("X 视频下载或校验失败，请稍后重试。")
+            return
+        await auto_video_send(event, str(path))
 
 
 @xhs.handle()
@@ -1126,12 +1126,6 @@ async def wb(bot: Bot, event: MessageEvent):
                 "referer": "https://weibo.com/"
             })
             await auto_video_send(event, path)
-
-
-def auto_determine_send_type(user_id: int, task: str):
-    raw = Path(task).read_bytes()
-    segment = MessageSegment.video(raw=raw) if task.lower().endswith(".mp4") else image(raw)
-    return make_node_segment(user_id, [segment])
 
 
 def make_node_segment(user_id, segments):

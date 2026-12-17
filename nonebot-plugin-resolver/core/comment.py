@@ -12,7 +12,8 @@ import io
 import re
 from nonebot import logger
 from typing import List, Dict, Any
-from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from ..media import image
+from nonebot.adapters.milky import Message, MessageSegment
 
 # 动态尝试引入 html_to_pic
 try:
@@ -826,10 +827,10 @@ async def render_bili_comments_image(comments: list, title: str) -> bytes:
 def format_bili_comments_to_nodes(bot_id, comments: list, title: str, nickname: str) -> list:
     """B站评论区合并转发封装 (数据级多媒体字节流推送，解决裂图与静止)"""
     nodes = []
-    nodes.append(MessageSegment.node_custom(
-        user_id=bot_id,
-        nickname=nickname,
-        content=Message(f"💬 《{title}》 热门评论")
+    nodes.append(MessageSegment.node(
+        user_id=int(bot_id),
+        name=nickname,
+        segments=Message(f"💬 《{title}》 热门评论")
     ))
     for c in comments:
         raw_text = re.sub(r'<br\s*/?>', '\n', c['content'])
@@ -852,19 +853,19 @@ def format_bili_comments_to_nodes(bot_id, comments: list, title: str, nickname: 
         node_msg = Message(MessageSegment.text(text_line))
 
         if c.get("image_bytes"):
-            for b in c["image_bytes"]: node_msg.append(MessageSegment.image(b))
+            for b in c["image_bytes"]: node_msg.append(image(b))
         elif c.get("images"):
-            for img in c["images"]: node_msg.append(MessageSegment.image(img))
+            for img in c["images"]: node_msg.append(image(img))
 
         if c.get("emoji_bytes"):
-            for b in c["emoji_bytes"]: node_msg.append(MessageSegment.image(b))
+            for b in c["emoji_bytes"]: node_msg.append(image(b))
         elif c.get("emojis"):
-            for emo in c["emojis"]: node_msg.append(MessageSegment.image(emo))
+            for emo in c["emojis"]: node_msg.append(image(emo))
 
-        nodes.append(MessageSegment.node_custom(
-            user_id=bot_id,
-            nickname=nickname,
-            content=node_msg
+        nodes.append(MessageSegment.node(
+            user_id=int(bot_id),
+            name=nickname,
+            segments=node_msg
         ))
     return nodes
 
@@ -876,10 +877,10 @@ def format_comments_to_nodes(bot_id, comments: List[Dict[str, Any]], title: str,
     nodes = []
 
     # 1. 头部卡片
-    nodes.append(MessageSegment.node_custom(
-        user_id=bot_id,
-        nickname=nickname,
-        content=Message(f"💬 《{title}》 热门评论")
+    nodes.append(MessageSegment.node(
+        user_id=int(bot_id),
+        name=nickname,
+        segments=Message(f"💬 《{title}》 热门评论")
     ))
 
     # 2. 逐条解析
@@ -915,21 +916,21 @@ def format_comments_to_nodes(bot_id, comments: List[Dict[str, Any]], title: str,
 
         # 动静态多媒体字节流推送，解决 PC 裂图与静止问题
         if c.get("image_bytes"):
-            node_msg.append(MessageSegment.image(c["image_bytes"]))
+            node_msg.append(image(c["image_bytes"]))
         elif c.get("image"):
-            node_msg.append(MessageSegment.image(c["image"]))
+            node_msg.append(image(c["image"]))
 
         if c.get("sticker_bytes"):
-            node_msg.append(MessageSegment.image(c["sticker_bytes"]))
+            node_msg.append(image(c["sticker_bytes"]))
         elif c.get("sticker"):
-            node_msg.append(MessageSegment.image(c["sticker"]))
+            node_msg.append(image(c["sticker"]))
 
         # 封包
         nodes.append(
-            MessageSegment.node_custom(
-                user_id=bot_id,
-                nickname=nickname,
-                content=node_msg
+            MessageSegment.node(
+                user_id=int(bot_id),
+                name=nickname,
+                segments=node_msg
             )
         )
     return nodes

@@ -3,8 +3,9 @@ import json
 import asyncio
 import aiohttp
 import os.path
+from pathlib import Path
 from functools import wraps
-from typing import cast, Iterable, Union
+from typing import cast
 from urllib.parse import parse_qs
 
 from bilibili_api import video, Credential, live, article
@@ -12,14 +13,16 @@ from bilibili_api.favorite_list import get_video_favorite_list_content
 from bilibili_api.opus import Opus
 from bilibili_api.video import VideoDownloadURLDataDetecter
 from nonebot import on_regex, get_driver, on_command
-from nonebot.adapters.onebot.v11 import Message, Event, Bot, MessageSegment, GROUP_ADMIN, GROUP_OWNER
-from nonebot.adapters.onebot.v11.event import GroupMessageEvent, PrivateMessageEvent
+from nonebot.adapters.milky import Message, Bot, MessageSegment
+from nonebot.adapters.milky.permission import GROUP_ADMIN, GROUP_OWNER
+from nonebot.adapters.milky.event import GroupMessageEvent, MessageEvent
 from nonebot.matcher import current_bot
 from nonebot.permission import SUPERUSER
 from nonebot.plugin import PluginMetadata
 from nonebot.rule import to_me
 
 from .config import Config
+from .media import image
 # noinspection PyUnresolvedReferences
 from .constants import COMMON_HEADER, URL_TYPE_CODE_DICT, DOUYIN_VIDEO, GENERAL_REQ_LINK, XHS_REQ_LINK, DY_TOUTIAO_INFO, \
     BILIBILI_HEADER, NETEASE_API_CN, NETEASE_TEMP_API, NETEASE_TEMP_API_FALLBACK, VIDEO_MAX_MB, \
@@ -46,15 +49,15 @@ __plugin_meta__ = PluginMetadata(
     description="NoneBot2链接分享解析器插件。解析视频、图片链接/小程序插件，tiktok、bilibili、twitter等实时发送！",
     usage="分享链接即可体验到效果",
     type="application",
-    homepage="https://github.com/zhiyu1998/nonebot-plugin-resolver",
+    homepage="https://github.com/kuankqaq/nonebot-plugin-resolver",
     config=Config,
-    supported_adapters={ "~onebot.v11" }
+    supported_adapters={ "~milky" }
 )
 
 # 配置加载
 global_config = Config.parse_obj(get_driver().config.dict())
 # 全局名称
-GLOBAL_NICKNAME: str = str(getattr(global_config, "r_global_nickname", ""))
+GLOBAL_NICKNAME: str = global_config.r_global_nickname or "解析助手"
 # 🪜地址
 resolver_proxy: str = getattr(global_config, "resolver_proxy", "http://127.0.0.1:7890")
 # 是否是海外服务器
@@ -83,7 +86,7 @@ tik = on_regex(
 )
 acfun = on_regex(r"(acfun.cn)")
 twit = on_regex(
-    r"(x.com)", priority=1
+    r"(?:https?://)?(?:www\.)?x\.com/", priority=1
 )
 xhs = on_regex(
     r"(xhslink.com|xiaohongshu.com)", priority=1
@@ -139,7 +142,7 @@ def resolve_handler(func):
 
 
 @enable_resolve.handle()
-async def enable(bot: Bot, event: Event):
+async def enable(bot: Bot, event: MessageEvent):
     """
     开启解析
     :param bot:
@@ -157,7 +160,7 @@ async def enable(bot: Bot, event: Event):
 
 
 @disable_resolve.handle()
-async def disable(bot: Bot, event: Event):
+async def disable(bot: Bot, event: MessageEvent):
     """
     关闭解析
     :param bot:
@@ -175,26 +178,26 @@ async def disable(bot: Bot, event: Event):
 
 
 @check_resolve.handle()
-async def check_disable(bot: Bot, event: Event):
+async def check_disable(bot: Bot, event: MessageEvent):
     """
     查看关闭解析
     :param bot:
     :param event:
     :return:
     """
-    memory_disable_list = [str(item) + "--" + (await bot.get_group_info(group_id=item))['group_name'] for item in
+    memory_disable_list = [str(item) + "--" + (await bot.get_group_info(group_id=item)).group_name for item in
                            resolve_shutdown_list_in_memory]
     memory_disable_list = "1. 在【内存】中的名单有：\n" + '\n'.join(memory_disable_list)
-    persistence_disable_list = [str(item) + "--" + (await bot.get_group_info(group_id=item))['group_name'] for item in
+    persistence_disable_list = [str(item) + "--" + (await bot.get_group_info(group_id=item)).group_name for item in
                                 list(load_sub_user())]
     persistence_disable_list = "2. 在【持久层】中的名单有：\n" + '\n'.join(persistence_disable_list)
 
     await check_resolve.send(Message("已经发送到私信了~"))
-    await bot.send_private_msg(user_id=event.user_id, message=Message(
+    await bot.send_private_message(user_id=event.data.sender_id, message=Message(
         "[nonebot-plugin-resolver 关闭名单如下：]" + "\n\n" + memory_disable_list + '\n\n' + persistence_disable_list + "\n\n" + "🌟 温馨提示：如果想关闭解析需要艾特我然后输入: 关闭解析"))
 
 @enable_comment.handle()
-async def enable_cmt(bot: Bot, event: Event):
+async def enable_cmt(bot: Bot, event: MessageEvent):
     send_id = get_id_both(event)
     if send_id in comment_shutdown_list_in_memory:
         comment_shutdown_list_in_memory.remove(send_id)
@@ -205,7 +208,7 @@ async def enable_cmt(bot: Bot, event: Event):
 
 
 @disable_comment.handle()
-async def disable_cmt(bot: Bot, event: Event):
+async def disable_cmt(bot: Bot, event: MessageEvent):
     send_id = get_id_both(event)
     if send_id not in comment_shutdown_list_in_memory:
         comment_shutdown_list_in_memory.append(send_id)
@@ -216,7 +219,7 @@ async def disable_cmt(bot: Bot, event: Event):
 
 
 @switch_comment_mode.handle()
-async def switch_cmt_mode(bot: Bot, event: Event):
+async def switch_cmt_mode(bot: Bot, event: MessageEvent):
     send_id = str(get_id_both(event))
     current_mode = comment_mode_map_in_memory.get(send_id, 'image')
     new_mode = 'text' if current_mode == 'image' else 'image'
@@ -229,7 +232,7 @@ async def switch_cmt_mode(bot: Bot, event: Event):
 
 
 @reload_comment_template.handle()
-async def reload_tpl(bot: Bot, event: Event):
+async def reload_tpl(bot: Bot, event: MessageEvent):
     try:
         from .core.comment import load_template, load_bili_template
         load_template(force_reload=True)
@@ -264,7 +267,7 @@ def resolve_controller(func):
 @bili23.handle()
 @resolve_handler
 @resolve_controller
-async def bilibili(bot: Bot, event: Event) -> None:
+async def bilibili(bot: Bot, event: MessageEvent) -> None:
     """
         哔哩哔哩解析
     :param bot:
@@ -307,7 +310,7 @@ async def bilibili(bot: Bot, event: Event) -> None:
             send_pics = []
             for pic in pics:
                 img = pic['url']
-                send_pics.append(make_node_segment(bot.self_id, MessageSegment.image(img)))
+                send_pics.append(make_node_segment(bot.self_id, image(img)))
             # 发送异步后的数据
             await send_forward_both(bot, event, send_pics)
         return
@@ -318,7 +321,7 @@ async def bilibili(bot: Bot, event: Event) -> None:
         room = live.LiveRoom(room_display_id=int(room_id))
         room_info = (await room.get_room_info())['room_info']
         title, cover, keyframe = room_info['title'], room_info['cover'], room_info['keyframe']
-        await bili23.send(Message([MessageSegment.image(cover), MessageSegment.image(keyframe),
+        await bili23.send(Message([image(cover), image(keyframe),
                                    MessageSegment.text(f"{GLOBAL_NICKNAME}识别：哔哩哔哩直播，{title}")]))
         return
     # 专栏识别
@@ -335,7 +338,7 @@ async def bilibili(bot: Bot, event: Event) -> None:
         with open(markdown_path, 'w', encoding='utf8') as f:
             f.write(ar.markdown())
         await bili23.send(Message(f"{GLOBAL_NICKNAME}识别：哔哩哔哩专栏"))
-        await bili23.send(Message(MessageSegment(type="file", data={ "file": markdown_path })))
+        await upload_both(bot, event, markdown_path, Path(markdown_path).name)
         return
     # 收藏夹识别
     if 'favlist' in url and BILI_SESSDATA != '':
@@ -347,10 +350,10 @@ async def bilibili(bot: Bot, event: Event) -> None:
             title, cover, intro, link = fav['title'], fav['cover'], fav['intro'], fav['link']
             logger.info(title, cover, intro)
             favs.append(
-                [MessageSegment.image(cover),
+                [image(cover),
                  MessageSegment.text(f'🧉 标题：{title}\n📝 简介：{intro}\n🔗 链接：{link}')])
         await bili23.send(f'{GLOBAL_NICKNAME}识别：哔哩哔哩收藏夹，正在为你找出相关链接请稍等...')
-        await bili23.send(make_node_segment(bot.self_id, favs))
+        await send_forward_both(bot, event, make_node_segment(bot.self_id, favs))
         return
     # 获取视频信息
     video_id = re.search(r"video\/[^\?\/ ]+", url)[0].split('/')[1]
@@ -385,11 +388,11 @@ async def bilibili(bot: Bot, event: Event) -> None:
     online = await v.get_online()
     online_str = f'🏄‍♂️ 总共 {online["total"]} 人在观看，{online["count"]} 人在网页端观看'
     if video_duration <= VIDEO_DURATION_MAXIMUM:
-        await bili23.send(Message(MessageSegment.image(video_cover)) + Message(
+        await bili23.send(Message(image(video_cover)) + Message(
             f"\n{GLOBAL_NICKNAME}识别：B站，{video_title}\n{extra_bili_info(video_info)}\n📝 简介：{video_desc}\n{online_str}"))
     else:
         return await bili23.finish(
-            Message(MessageSegment.image(video_cover)) + Message(
+            Message(image(video_cover)) + Message(
                 f"\n{GLOBAL_NICKNAME}识别：B站，{video_title}\n{extra_bili_info(video_info)}\n简介：{video_desc}\n{online_str}\n---------\n⚠️ 当前视频时长 {video_duration // 60} 分钟，超过管理员设置的最长时间 {VIDEO_DURATION_MAXIMUM // 60} 分钟！"))
     # 获取下载链接
     logger.info(page_num)
@@ -467,7 +470,7 @@ async def bilibili(bot: Bot, event: Event) -> None:
                     if mode == 'image':
                         try:
                             pic_bytes = await render_bili_comments_image(comments, video_title)
-                            await send_both(bot, event, MessageSegment.image(pic_bytes))
+                            await send_both(bot, event, image(pic_bytes))
                         except Exception as img_err:
                             logger.error(f"[Comment] B站图片渲染失败，自动降级为文字模式: {img_err}")
                             mode = 'text'
@@ -486,13 +489,13 @@ async def bilibili(bot: Bot, event: Event) -> None:
         if ai_conclusion['model_result']['summary'] != '':
             send_forword_summary = make_node_segment(bot.self_id, ["bilibili AI总结",
                                                                    ai_conclusion['model_result']['summary']])
-            await bili23.send(Message(send_forword_summary))
+            await send_forward_both(bot, event, send_forword_summary)
 
 
 @douyin.handle()
 @resolve_handler
 @resolve_controller
-async def dy(bot: Bot, event: Event) -> None:
+async def dy(bot: Bot, event: MessageEvent) -> None:
     """
         抖音解析
     :param bot:
@@ -512,8 +515,8 @@ async def dy(bot: Bot, event: Event) -> None:
         cover, author, title, images = await dou_transfer_other(dou_url)
         # 如果第一个不为None 大概率是成功
         if author is not None:
-            await douyin.send(MessageSegment.image(cover) + Message(f"{GLOBAL_NICKNAME}识别：【抖音】\n作者：{author}\n标题：{title}"))
-            await send_forward_both(bot, event, make_node_segment(bot.self_id, [MessageSegment.image(url) for url in images]))
+            await douyin.send(image(cover) + Message(f"{GLOBAL_NICKNAME}识别：【抖音】\n作者：{author}\n标题：{title}"))
+            await send_forward_both(bot, event, make_node_segment(bot.self_id, [image(url) for url in images]))
         # 截断后续操作
         return
     # logger.error(dou_url_2)
@@ -589,7 +592,7 @@ async def dy(bot: Bot, event: Event) -> None:
                                 if mode == 'image':
                                     try:
                                         pic_bytes = await render_comments_image(comments, desc or "抖音视频")
-                                        await send_both(bot, event, MessageSegment.image(pic_bytes))
+                                        await send_both(bot, event, image(pic_bytes))
                                     except Exception as img_err:
                                         logger.error(f"[Comment] 图片渲染失败，自动降级为文字模式: {img_err}")
                                         mode = 'text'
@@ -612,7 +615,7 @@ async def dy(bot: Bot, event: Event) -> None:
                 for i in detail['images']:
                     # 无水印图片列表
                     # no_watermark_image_list.append(i['url_list'][0])
-                    no_watermark_image_list.append(MessageSegment.image(i['url_list'][0]))
+                    no_watermark_image_list.append(image(i['url_list'][0]))
                     # 有水印图片列表
                     # watermark_image_list.append(i['download_url_list'][0])
                 # 异步发送
@@ -648,7 +651,7 @@ async def dy(bot: Bot, event: Event) -> None:
                                 if mode == 'image':
                                     try:
                                         pic_bytes = await render_comments_image(comments, desc or "抖音图集")
-                                        await send_both(bot, event, MessageSegment.image(pic_bytes))
+                                        await send_both(bot, event, image(pic_bytes))
                                     except Exception as img_err:
                                         logger.error(f"[Comment] 图片渲染失败，自动降级为文字模式: {img_err}")
                                         mode = 'text'
@@ -666,7 +669,7 @@ async def dy(bot: Bot, event: Event) -> None:
 @tik.handle()
 @resolve_handler
 @resolve_controller
-async def tiktok(event: Event) -> None:
+async def tiktok(event: MessageEvent) -> None:
     """
         tiktok解析
     :param event:
@@ -706,7 +709,7 @@ async def tiktok(event: Event) -> None:
 @acfun.handle()
 @resolve_handler
 @resolve_controller
-async def ac(event: Event) -> None:
+async def ac(event: MessageEvent) -> None:
     """
         acfun解析
     :param event:
@@ -732,7 +735,7 @@ async def ac(event: Event) -> None:
 @twit.handle()
 @resolve_handler
 @resolve_controller
-async def twitter(bot: Bot, event: Event):
+async def twitter(bot: Bot, event: MessageEvent):
     """
         X解析
     :param bot:
@@ -790,7 +793,7 @@ async def twitter(bot: Bot, event: Event):
 @xhs.handle()
 @resolve_handler
 @resolve_controller
-async def xiaohongshu(bot: Bot, event: Event):
+async def xiaohongshu(bot: Bot, event: MessageEvent):
     """
         小红书解析
     :param event:
@@ -866,7 +869,7 @@ async def xiaohongshu(bot: Bot, event: Event):
         return
     # 发送图片
     links = make_node_segment(bot.self_id,
-                              [MessageSegment.image(f"file://{link}") for link in links_path])
+                              [image(Path(link).read_bytes()) for link in links_path])
     # 发送异步后的数据
     await send_forward_both(bot, event, links)
     # 清除图片
@@ -877,7 +880,7 @@ async def xiaohongshu(bot: Bot, event: Event):
 @y2b.handle()
 @resolve_handler
 @resolve_controller
-async def youtube(bot: Bot, event: Event):
+async def youtube(bot: Bot, event: MessageEvent):
     msg_url = re.search(
         r"(?:https?:\/\/)?(www\.)?youtube\.com\/[A-Za-z\d._?%&+\-=\/#]*|(?:https?:\/\/)?youtu\.be\/[A-Za-z\d._?%&+\-=\/#]*",
         str(event.message).strip())[0]
@@ -897,7 +900,7 @@ async def youtube(bot: Bot, event: Event):
 @ncm.handle()
 @resolve_handler
 @resolve_controller
-async def netease(bot: Bot, event: Event):
+async def netease(bot: Bot, event: MessageEvent):
     message = str(event.message)
     # 识别短链接
     if "163cn.tv" in message:
@@ -990,7 +993,7 @@ async def netease(bot: Bot, event: Event):
         return
 
     await ncm.send(Message([
-        MessageSegment.image(ncm_cover),
+        image(ncm_cover),
         MessageSegment.text(
             f'{GLOBAL_NICKNAME}开始识别\n来源：网易云音乐\n'
             f'歌名：{ncm_title} - {ncm_singer}'
@@ -1000,7 +1003,7 @@ async def netease(bot: Bot, event: Event):
     ncm_music_path = None
     try:
         ncm_music_path = await download_audio(ncm_url)
-        await ncm.send(Message(MessageSegment.record(ncm_music_path)))
+        await ncm.send(Message(MessageSegment.record(raw=Path(ncm_music_path).read_bytes())))
         await upload_both(
             bot, event, ncm_music_path,
             f'{ncm_title}-{ncm_singer}.{ncm_music_path.split(".")[-1]}',
@@ -1016,7 +1019,7 @@ async def netease(bot: Bot, event: Event):
 @kg.handle()
 @resolve_handler
 @resolve_controller
-async def kugou(bot: Bot, event: Event):
+async def kugou(bot: Bot, event: MessageEvent):
     message = str(event.message)
     # logger.info(message)
     reg1 = r"https?://.*?kugou\.com.*?(?=\s|$|\n)"
@@ -1056,12 +1059,12 @@ async def kugou(bot: Bot, event: Event):
             kugou_name = kugou_vip_data.get('title')
             kugou_singer = kugou_vip_data.get('singer')
             await kg.send(Message(
-                [MessageSegment.image(kugou_cover),
+                [image(kugou_cover),
                  MessageSegment.text(f'{GLOBAL_NICKNAME}\n来源：【酷狗音乐】\n歌曲：{kugou_name}-{kugou_singer}')]))
             # 下载音频文件后会返回一个下载路径
             kugou_music_path = await download_audio(kugou_url)
             # 发送语音
-            await kg.send(Message(MessageSegment.record(kugou_music_path)))
+            await kg.send(Message(MessageSegment.record(raw=Path(kugou_music_path).read_bytes())))
             # 发送群文件
             await upload_both(bot, event, kugou_music_path,
                               f'{kugou_name}-{kugou_singer}.{kugou_music_path.split(".")[-1]}')
@@ -1076,7 +1079,7 @@ async def kugou(bot: Bot, event: Event):
 @weibo.handle()
 @resolve_handler
 @resolve_controller
-async def wb(bot: Bot, event: Event):
+async def wb(bot: Bot, event: MessageEvent):
     message = str(event.message)
     weibo_id = None
     reg = r'(jumpUrl|qqdocurl)": ?"(.*?)"'
@@ -1142,7 +1145,7 @@ async def wb(bot: Bot, event: Event):
         links_path = await asyncio.gather(*download_img_funcs)
         # 发送图片
         links = make_node_segment(bot.self_id,
-                                  [MessageSegment.image(f"file://{link}") for link in links_path])
+                                  [image(Path(link).read_bytes()) for link in links_path])
         # 发送异步后的数据
         await send_forward_both(bot, event, links)
         # 清除图片
@@ -1159,95 +1162,41 @@ async def wb(bot: Bot, event: Event):
 
 
 def auto_determine_send_type(user_id: int, task: str):
-    """
-        判断是视频还是图片然后发送最后删除，函数在 twitter 这类可以图、视频混合发送的媒体十分有用
-    :param user_id:
-    :param task:
-    :return:
-    """
-    if task.endswith("jpg") or task.endswith("png"):
-        return MessageSegment.node_custom(user_id=user_id, nickname=GLOBAL_NICKNAME,
-                                          content=Message(MessageSegment.image(task)))
-    elif task.endswith("mp4"):
-        return MessageSegment.node_custom(user_id=user_id, nickname=GLOBAL_NICKNAME,
-                                          content=Message(MessageSegment.video(task)))
+    raw = Path(task).read_bytes()
+    segment = MessageSegment.video(raw=raw) if task.lower().endswith(".mp4") else image(raw)
+    return make_node_segment(user_id, [segment])
 
 
-def make_node_segment(user_id, segments: Union[MessageSegment, List]) -> Union[
-    MessageSegment, Iterable[MessageSegment]]:
-    """
-        将消息封装成 Segment 的 Node 类型，可以传入单个也可以传入多个，返回一个封装好的转发类型
-    :param user_id: 可以通过event获取
-    :param segments: 一般为 MessageSegment.image / MessageSegment.video / MessageSegment.text
-    :return:
-    """
-    if isinstance(segments, list):
-        return [MessageSegment.node_custom(user_id=user_id, nickname=GLOBAL_NICKNAME,
-                                           content=Message(segment)) for segment in segments]
-    return MessageSegment.node_custom(user_id=user_id, nickname=GLOBAL_NICKNAME,
-                                      content=Message(segments))
+def make_node_segment(user_id, segments):
+    def node(content):
+        return MessageSegment.node(int(user_id), GLOBAL_NICKNAME, Message(content))
+
+    return [node(item) for item in segments] if isinstance(segments, list) else node(segments)
 
 
-async def send_forward_both(bot: Bot, event: Event, segments: Union[MessageSegment, List]) -> None:
-    """
-        自动判断message是 List 还是单个，然后发送{转发}，允许发送群和个人
-    :param bot:
-    :param event:
-    :param segments:
-    :return:
-    """
+async def send_forward_both(bot: Bot, event: MessageEvent, segments):
+    if segments:
+        await bot.send(event, MessageSegment.forward(segments))
+
+
+async def send_both(bot: Bot, event: MessageEvent, segment: MessageSegment):
+    await bot.send(event, segment)
+
+
+async def upload_both(bot: Bot, event: MessageEvent, file_path: str, name: str):
+    name = re.sub(r'[/\\:*?"<>|]', '_', name)
+    raw = await asyncio.to_thread(Path(file_path).read_bytes)
     if isinstance(event, GroupMessageEvent):
-        await bot.send_group_forward_msg(group_id=event.group_id,
-                                         messages=segments)
+        await bot.upload_group_file(group_id=event.data.peer_id, raw=raw, file_name=name)
     else:
-        await bot.send_private_forward_msg(user_id=event.user_id,
-                                           messages=segments)
+        await bot.upload_private_file(user_id=event.data.sender_id, raw=raw, file_name=name)
 
 
-async def send_both(bot: Bot, event: Event, segments: MessageSegment) -> None:
-    """
-        自动判断message是 List 还是单个，发送{单个消息}，允许发送群和个人
-    :param bot:
-    :param event:
-    :param segments:
-    :return:
-    """
-    if isinstance(event, GroupMessageEvent):
-        await bot.send_group_msg(group_id=event.group_id,
-                                 message=Message(segments))
-    elif isinstance(event, PrivateMessageEvent):
-        await bot.send_private_msg(user_id=event.user_id,
-                                   message=Message(segments))
+def get_id_both(event: MessageEvent):
+    return event.data.peer_id if isinstance(event, GroupMessageEvent) else event.data.sender_id
 
 
-async def upload_both(bot: Bot, event: Event, file_path: str, name: str) -> None:
-    """
-        上传文件，不限于群和个人
-    :param bot:
-    :param event:
-    :param file_path:
-    :param name:
-    :return:
-    """
-    # 清理文件名中的非法字符，QQ 不允许文件名包含 \ / : * ? " < > |
-    name = re.sub(r'[/\\]', '、', name)
-    name = re.sub(r'[:*?"<>|]', '_', name)
-    if isinstance(event, GroupMessageEvent):
-        # 上传群文件
-        await bot.upload_group_file(group_id=event.group_id, file=file_path, name=name)
-    elif isinstance(event, PrivateMessageEvent):
-        # 上传私聊文件
-        await bot.upload_private_file(user_id=event.user_id, file=file_path, name=name)
-
-
-def get_id_both(event: Event):
-    if isinstance(event, GroupMessageEvent):
-        return event.group_id
-    elif isinstance(event, PrivateMessageEvent):
-        return event.user_id
-
-
-async def auto_video_send(event: Event, data_path: str):
+async def auto_video_send(event: MessageEvent, data_path: str):
     """
     自动判断视频类型并进行发送，支持群发和私发
     :param event:
@@ -1270,12 +1219,12 @@ async def auto_video_send(event: Event, data_path: str):
             await upload_both(bot, event, data_path, data_path.split('/')[-1])
             return
         # 根据事件类型发送不同的消息
-        await send_both(bot, event, MessageSegment.video(f'file://{data_path}'))
+        await send_both(bot, event, MessageSegment.video(raw=await asyncio.to_thread(Path(data_path).read_bytes)))
     except Exception as e:
         logger.error(f"解析发送出现错误，具体为\n{e}")
     finally:
         # 删除临时文件
-        if os.path.exists(data_path):
+        if data_path and os.path.exists(data_path):
             os.unlink(data_path)
         if os.path.exists(data_path + '.jpg'):
             os.unlink(data_path + '.jpg')

@@ -26,41 +26,18 @@ _✨ NoneBot2 链接分享解析器插件（nonebot-plugin-resolver） ✨_
 适用于NoneBot2的解析视频、图片链接/小程序插件，tiktok、bilibili、twitter等实时发送！
 ## 💿 安装
 
-1. 使用 nb-cli 安装，不需要手动添加入口，更新使用 pip
+本分支使用 Milky 适配器。注册适配器并配置 MILKY_CLIENTS 后，在 NoneBot 所在环境安装并加载插件。
 
 ```sh
-nb plugin install nonebot-plugin-resolver
+python -m pip install git+https://github.com/kuankqaq/nonebot-plugin-resolver.git
 ```
 
-2. 使用 pip 安装和更新，初次安装需要手动添加入口
-
-```sh
-pip install --upgrade nonebot-plugin-resolver
-```
-3. 🚀【高级 / 进阶 / 推荐】使用脚本进行安装，**优点就是及时更新** | ⚠️在可以执行`nb run`那个目录执行即可
-
-```shell
-curl -fsSL https://raw.gitmirror.com/zhiyu1998/nonebot-plugin-resolver/master/npr_install.sh > npr_install.sh && chmod 755 npr_install.sh && ./npr_install.sh
+```python
+nonebot.load_plugin("nonebot-plugin-resolver")
 ```
 
-4. 【必要】安装必要组件 FFmpeg
+本地媒体以 Base64 传给协议端，两个服务无需共享文件目录。视频合并需要 FFmpeg，抖音签名需要 Node.js。可选的 render 扩展提供评论图片渲染。
 
-```shell
-# ubuntu
-sudo apt-get install ffmpeg
-# 其他linux参考（群友推荐）：https://gitee.com/baihu433/ffmpeg
-# Windows 参考：https://www.jianshu.com/p/5015a477de3c
-```
-> [!IMPORTANT]
-> 推荐两个ffmpeg全编译版本：
-> - https://github.com/yt-dlp/FFmpeg-Builds
-> - https://github.com/BtbN/FFmpeg-Builds
-
-5. 【可选】安装`TikTok`&`YouTube`解析必要依赖 不建议直接使用`apt`不是最新版
-
-```shell
-pip install yt-dlp
-```
 ### 🛠️ 外部依赖变更
 如需完整体验评论渲染，需确保环境安装了以下依赖（插件内已做 `ImportError` 捕获，未安装会安全降级到文字合并转发模式）：
 - `nonebot_plugin_htmlrender`

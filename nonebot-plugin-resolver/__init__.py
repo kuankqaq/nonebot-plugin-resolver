@@ -115,7 +115,7 @@ reload_comment_template = on_command('重载评论模板', permission=SUPERUSER)
 # 内存中关闭解析的名单，第一次先进行初始化
 resolve_shutdown_list_in_memory: list = load_or_initialize_list()
 # 在内存中初始化评论控制名单
-comment_shutdown_list_in_memory: list = load_or_initialize_comment_list()
+comment_enabled: list = load_or_initialize_comment_list()
 comment_mode_map_in_memory: dict = load_comment_mode_map()
 
 
@@ -196,12 +196,19 @@ async def check_disable(bot: Bot, event: MessageEvent):
     await bot.send_private_message(user_id=event.data.sender_id, message=Message(
         "[nonebot-plugin-resolver 关闭名单如下：]" + "\n\n" + memory_disable_list + '\n\n' + persistence_disable_list + "\n\n" + "🌟 温馨提示：如果想关闭解析需要艾特我然后输入: 关闭解析"))
 
+def comment_key(event: MessageEvent) -> str:
+    return f"{event.data.message_scene}:{get_id_both(event)}"
+
+
+def comments_enabled(event: MessageEvent) -> bool:
+    return comment_key(event) in comment_enabled
+
+
 @enable_comment.handle()
 async def enable_cmt(bot: Bot, event: MessageEvent):
-    send_id = get_id_both(event)
-    if send_id in comment_shutdown_list_in_memory:
-        comment_shutdown_list_in_memory.remove(send_id)
-        save_comment_list(comment_shutdown_list_in_memory)
+    if not comments_enabled(event):
+        comment_enabled.append(comment_key(event))
+        save_comment_list(comment_enabled)
         await enable_comment.finish('评论已开启')
     else:
         await enable_comment.finish('评论已开启，无需重复开启')
@@ -209,10 +216,9 @@ async def enable_cmt(bot: Bot, event: MessageEvent):
 
 @disable_comment.handle()
 async def disable_cmt(bot: Bot, event: MessageEvent):
-    send_id = get_id_both(event)
-    if send_id not in comment_shutdown_list_in_memory:
-        comment_shutdown_list_in_memory.append(send_id)
-        save_comment_list(comment_shutdown_list_in_memory)
+    if comments_enabled(event):
+        comment_enabled.remove(comment_key(event))
+        save_comment_list(comment_enabled)
         await disable_comment.finish('评论已关闭')
     else:
         await disable_comment.finish('评论已关闭，无需重复关闭')
@@ -404,11 +410,11 @@ async def bilibili(bot: Bot, event: MessageEvent) -> None:
         await auto_video_send(event, path)
     # ======= 【核心增加：获取并渲染 B站 视频评论区】 =======
     send_id = get_id_both(event)
-    if send_id not in comment_shutdown_list_in_memory:
+    if comments_enabled(event):
         async def handle_bili_video_comments():
             try:
                 # 自动防崩溃：如果在长视频下载期间关闭了解析或评论，自动销毁进程 [1]
-                if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                     return
 
                 from .core.comment import get_bilibili_comments, render_bili_comments_image, \
@@ -424,7 +430,7 @@ async def bilibili(bot: Bot, event: MessageEvent) -> None:
 
                 if comments:
                     # 发送前最末一次安全校验
-                    if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                    if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                         return
 
                     mode = comment_mode_map_in_memory.get(str(send_id), 'image')
@@ -523,11 +529,11 @@ async def dy(bot: Bot, event: MessageEvent) -> None:
                 await auto_video_send(event, player_real_addr)
                 # ======= 【双保险集成：视频评论区获取与渲染】 =======
                 send_id = get_id_both(event)
-                if send_id not in comment_shutdown_list_in_memory:
+                if comments_enabled(event):
                     async def handle_dy_video_comments():
                         try:
                             # 双重安全拦截：如果下载期间关闭了解析或评论，自动销毁进程
-                            if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                            if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                                 return
 
                             from .core.comment import get_douyin_comments, render_comments_image, \
@@ -546,7 +552,7 @@ async def dy(bot: Bot, event: MessageEvent) -> None:
                                 comments = await get_douyin_comments(session, dou_id, c_headers, author_sec_uid)
                             if comments:
                                 # 发送前最后一次安全校验
-                                if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                                if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                                     return
 
                                 mode = comment_mode_map_in_memory.get(str(send_id), 'image')
@@ -585,10 +591,10 @@ async def dy(bot: Bot, event: MessageEvent) -> None:
                 await send_forward_both(bot, event, make_node_segment(bot.self_id, no_watermark_image_list))
                 # ======= 【双保险集成：图集评论区获取与渲染】 =======
                 send_id = get_id_both(event)
-                if send_id not in comment_shutdown_list_in_memory:
+                if comments_enabled(event):
                     async def handle_dy_image_comments():
                         try:
-                            if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                            if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                                 return
 
                             from .core.comment import get_douyin_comments, render_comments_image, \
@@ -605,7 +611,7 @@ async def dy(bot: Bot, event: MessageEvent) -> None:
                                 # 传入 author_sec_uid [1]
                                 comments = await get_douyin_comments(session, dou_id, c_headers, author_sec_uid)
                             if comments:
-                                if send_id in resolve_shutdown_list_in_memory or send_id in comment_shutdown_list_in_memory:
+                                if send_id in resolve_shutdown_list_in_memory or not comments_enabled(event):
                                     return
 
                                 mode = comment_mode_map_in_memory.get(str(send_id), 'image')

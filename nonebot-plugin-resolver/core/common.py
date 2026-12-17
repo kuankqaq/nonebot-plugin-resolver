@@ -195,20 +195,20 @@ def split_and_strip(text, sep=None) -> List[str]:
     return [sub_text.strip() for sub_text in split_text]
 
 # ==================== 评论配置持久化工具 ====================
-COMMENT_SHUTDOWN_LIST_NAME = "comment_shutdown_list.json"
+COMMENT_ENABLED_LIST_NAME = "comment_enabled_list.json"
 COMMENT_MODE_MAP_NAME = "comment_mode_map.json"
 
 def load_or_initialize_comment_list() -> List[Any]:
-    """读取关闭评论的名单"""
-    data_file = store.get_data_file(PLUGIN_NAME, COMMENT_SHUTDOWN_LIST_NAME)
+    """读取开启评论的名单"""
+    data_file = store.get_data_file(PLUGIN_NAME, COMMENT_ENABLED_LIST_NAME)
     if not data_file.exists():
         data_file.write_text(json.dumps([]))
     return list(json.loads(data_file.read_text()))
 
-def save_comment_list(shutdown_list: list):
-    """保存关闭评论的名单"""
-    data_file = store.get_data_file(PLUGIN_NAME, COMMENT_SHUTDOWN_LIST_NAME)
-    data_file.write_text(json.dumps(shutdown_list))
+def save_comment_list(enabled_list: list):
+    """保存开启评论的名单"""
+    data_file = store.get_data_file(PLUGIN_NAME, COMMENT_ENABLED_LIST_NAME)
+    data_file.write_text(json.dumps(enabled_list))
 
 def load_comment_mode_map() -> dict:
     """读取各群的评论模式 (text/image)"""

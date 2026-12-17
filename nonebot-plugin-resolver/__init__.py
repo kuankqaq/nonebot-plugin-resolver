@@ -4,6 +4,7 @@ import asyncio
 import aiohttp
 import os.path
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from functools import wraps
 from typing import cast
 from urllib.parse import parse_qs
@@ -11,7 +12,6 @@ from urllib.parse import parse_qs
 from bilibili_api import video, Credential, live, article
 from bilibili_api.favorite_list import get_video_favorite_list_content
 from bilibili_api.opus import Opus
-from bilibili_api.video import VideoDownloadURLDataDetecter
 from nonebot import on_regex, get_driver, on_command
 from nonebot.adapters.milky import Message, Bot, MessageSegment
 from nonebot.adapters.milky.permission import GROUP_ADMIN, GROUP_OWNER
@@ -28,7 +28,7 @@ from .constants import COMMON_HEADER, URL_TYPE_CODE_DICT, DOUYIN_VIDEO, GENERAL_
     BILIBILI_HEADER, NETEASE_API_CN, NETEASE_TEMP_API, NETEASE_TEMP_API_FALLBACK, VIDEO_MAX_MB, \
     WEIBO_SINGLE_INFO, KUGOU_TEMP_API
 from .core.acfun import parse_url, download_m3u8_videos, parse_m3u8, merge_ac_file_to_mp4
-from .core.bili23 import download_b_file, merge_file_to_mp4, extra_bili_info
+from .core.bili23 import download_bili, extra_bili_info
 from .core.common import *
 from .core.tiktok import generate_x_bogus_url, dou_transfer_other
 from .core.weibo import mid2id
@@ -394,53 +394,14 @@ async def bilibili(bot: Bot, event: MessageEvent) -> None:
         return await bili23.finish(
             Message(image(video_cover)) + Message(
                 f"\n{GLOBAL_NICKNAME}识别：B站，{video_title}\n{extra_bili_info(video_info)}\n简介：{video_desc}\n{online_str}\n---------\n⚠️ 当前视频时长 {video_duration // 60} 分钟，超过管理员设置的最长时间 {VIDEO_DURATION_MAXIMUM // 60} 分钟！"))
-    # 获取下载链接
-    logger.info(page_num)
-    download_url_data = await v.get_download_url(page_index=page_num)
-
-    try:
-        # 1. 尝试使用官方库的选择器
-        detecter = VideoDownloadURLDataDetecter(download_url_data)
-        streams = detecter.detect_best_streams()
-        video_url, audio_url = streams[0].url, streams[1].url
-    except Exception as e:
-        # 2. 如果官方库因为编码枚举不匹配而崩溃，自动执行手动提取兜底
-        logger.warning(f"[Bilibili] detect_best_streams 发生错误: {e}，正在启用手动提取流...")
+    with TemporaryDirectory() as directory:
         try:
-            # 兼容 DASH (分音视频) 格式
-            dash_data = download_url_data.get('dash', {})
-            video_list = dash_data.get('video', [])
-            audio_list = dash_data.get('audio', [])
-
-            if video_list and audio_list:
-                # 默认列表中的第一个就是画质/音质最好的
-                video_url = video_list[0].get('baseUrl') or video_list[0].get('base_url')
-                audio_url = audio_list[0].get('baseUrl') or audio_list[0].get('base_url')
-            else:
-                # 兼容非 DASH 的 DURL 格式
-                durl_list = download_url_data.get('durl', [])
-                if durl_list:
-                    video_url = durl_list[0].get('url')
-                    audio_url = None
-                else:
-                    raise Exception("未找到任何可用的视频流")
-        except Exception as fallback_err:
-            logger.error(f"[Bilibili] 备用流解析也宣告失败: {fallback_err}")
-            await bili23.finish("解析失败：B站流媒体接口发生不兼容的变更。")
+            path = await download_bili(v, video_info["bvid"], page_num, directory)
+        except Exception as exc:
+            logger.error(f"B站视频下载失败：{type(exc).__name__}")
+            await bili23.finish("B站视频下载失败，请稍后再试。")
             return
-    # 下载视频和音频
-    path = os.getcwd() + "/" + video_id
-    try:
-        await asyncio.gather(
-            download_b_file(video_url, f"{path}-video.m4s", logger.info),
-            download_b_file(audio_url, f"{path}-audio.m4s", logger.info))
-        await merge_file_to_mp4(f"{path}-video.m4s", f"{path}-audio.m4s", f"{path}-res.mp4")
-    finally:
-        remove_res = remove_files([f"{path}-video.m4s", f"{path}-audio.m4s"])
-        logger.info(remove_res)
-    # 发送出去
-    # await bili23.send(Message(MessageSegment.video(f"{path}-res.mp4")))
-    await auto_video_send(event, f"{path}-res.mp4")
+        await auto_video_send(event, path)
     # ======= 【核心增加：获取并渲染 B站 视频评论区】 =======
     send_id = get_id_both(event)
     if send_id not in comment_shutdown_list_in_memory:

@@ -1,105 +1,98 @@
 import asyncio
-import platform
-import subprocess
+from pathlib import Path
 
 import aiofiles
-import shutil
 import httpx
 from nonebot import logger
 
 from ..constants import BILIBILI_HEADER
 
 
-async def is_ffmpeg_installed():
-    """检查ffmpeg是否安装"""
-
-    # 检查ffmpeg是否在环境变量中
-    ffmpeg_path = shutil.which('ffmpeg')
-    if ffmpeg_path:
-        return True
-    
-    # 如果仍然未找到，尝试异步调用ffmpeg命令
-    try:
-        # 根据操作系统选择合适的命令
-        if platform.system() == "Windows":
-            process = await asyncio.create_subprocess_exec(
-                'ffmpeg', '-version',
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL
-            )
-        else:
-            process = await asyncio.create_subprocess_exec(
-                'ffmpeg', '-version',
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL
-            )
-        await process.wait()
-        if process.returncode == 0:
-            return True
-    except FileNotFoundError:
-        pass
-    except Exception as e:
-        logger.warning(f"检查ffmpeg时发生错误: {e}")
-
-    return False
-
-async def download_b_file(url, full_file_name, progress_callback):
-    """
-        下载视频文件和音频文件
-    :param url:
-    :param full_file_name:
-    :param progress_callback:
-    :return:
-    """
-    async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0")) as client:
-        async with client.stream("GET", url, headers=BILIBILI_HEADER) as resp:
-            current_len = 0
-            total_len = int(resp.headers.get('content-length', 0))
-            print(total_len)
-            async with aiofiles.open(full_file_name, "wb") as f:
-                async for chunk in resp.aiter_bytes():
-                    current_len += len(chunk)
-                    await f.write(chunk)
-                    progress_callback(f'下载进度：{round(current_len / total_len, 3)}')
+PARSE_API = "https://vrcbilibili.xn--o8z.tw/api/parse/video/"
 
 
-async def merge_file_to_mp4(v_full_file_name: str, a_full_file_name: str, output_file_name: str, log_output: bool = False):
-    """
-    合并视频文件和音频文件
-    :param v_full_file_name: 视频文件路径
-    :param a_full_file_name: 音频文件路径
-    :param output_file_name: 输出文件路径
-    :param log_output: 是否显示 ffmpeg 输出日志，默认忽略
-    :return:
-    """
-    logger.info(f'正在合并：{output_file_name}')
+async def fetch_media(client, url, path, *, mp4=False):
+    async with client.stream("GET", url, headers=BILIBILI_HEADER) as response:
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        size = 0
+        async with aiofiles.open(path, "wb") as file:
+            async for chunk in response.aiter_bytes(256 * 1024):
+                if not size and chunk[4:8] not in ((b"ftyp",) if mp4 else (b"ftyp", b"styp", b"moof")):
+                    raise ValueError("响应不是 MP4 媒体")
+                size += len(chunk)
+                await file.write(chunk)
+        expected = response.headers.get("content-length")
+        if not size or (expected and size != int(expected)):
+            raise ValueError("媒体文件不完整")
+        logger.info(f"B站下载完成 {size / 1048576:.2f} MiB")
 
-    # 检查 ffmpeg 是否安装
-    if not await is_ffmpeg_installed():
-        logger.error('ffmpeg 未安装，请先安装 ffmpeg 并配置环境变量。可参考插件主页说明。')
-        return
 
-    # 构建 ffmpeg 命令
-    command = f'ffmpeg -y -i "{v_full_file_name}" -i "{a_full_file_name}" -c copy "{output_file_name}"'
-    stdout = None if log_output else subprocess.DEVNULL
-    stderr = None if log_output else subprocess.DEVNULL
+async def download_direct(client, bvid, output):
+    response = await client.get(PARSE_API + bvid)
+    response.raise_for_status()
+    payload = response.json()
+    if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(payload.get("data"), list):
+        raise ValueError("解析接口未返回可用数据")
+    for item in payload["data"]:
+        if not isinstance(item, dict) or item.get("type") != "stream":
+            continue
+        url = item.get("url")
+        if not isinstance(url, str):
+            continue
+        try:
+            target = httpx.URL(url)
+            if target.scheme != "https" or not target.host.endswith(".bilivideo.com") or target.port is not None:
+                continue
+            await fetch_media(client, target, output, mp4=True)
+            return
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            logger.warning(f"B站直链下载失败：{reason}")
+    raise ValueError("无可用 MP4 线路")
 
-    if platform.system() == "Windows":
-        # Windows 下使用 run_in_executor
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: subprocess.call(command, shell=True, stdout=stdout, stderr=stderr)
+
+async def download_bili(video, bvid, page, directory):
+    output = Path(directory) / f"{bvid}.mp4"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30, connect=10)) as client:
+        # The BV-only endpoint cannot reliably select later parts.
+        if page == 0:
+            try:
+                await download_direct(client, bvid, output)
+                return str(output)
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning(f"B站直链不可用，尝试原生接口：{type(exc).__name__}")
+
+        data = await video.get_download_url(page_index=page)
+        if not data.get("dash"):
+            links = data.get("durl") or []
+            if len(links) != 1:
+                raise ValueError("未找到单文件视频")
+            await fetch_media(client, links[0]["url"], output, mp4=True)
+            return str(output)
+
+        from bilibili_api.video import VideoDownloadURLDataDetecter
+        try:
+            video_stream, audio_stream = VideoDownloadURLDataDetecter(data).detect_best_streams()[:2]
+            urls = [video_stream.url, audio_stream.url]
+        except (ValueError, IndexError, KeyError, AttributeError, TypeError):
+            tracks = [data["dash"][kind][0] for kind in ("video", "audio")]
+            urls = [track.get("baseUrl") or track["base_url"] for track in tracks]
+        paths = [Path(directory) / f"{kind}.m4s" for kind in ("video", "audio")]
+        results = await asyncio.gather(
+            *(fetch_media(client, url, path) for url, path in zip(urls, paths)),
+            return_exceptions=True,
         )
-    else:
-        # 其他平台使用 create_subprocess_shell
-        process = await asyncio.create_subprocess_shell(
-            command,
-            shell=True,
-            stdout=stdout,
-            stderr=stderr
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-y", "-i", str(paths[0]), "-i", str(paths[1]),
+            "-c", "copy", str(output),
         )
-        await process.communicate()
+        if await process.wait() or not output.is_file() or not output.stat().st_size:
+            raise ValueError("音视频合并失败")
+        return str(output)
 
 
 def extra_bili_info(video_info):

@@ -36,6 +36,8 @@ python -m pip install git+https://github.com/kuankqaq/nonebot-plugin-resolver.gi
 nonebot.load_plugin("nonebot-plugin-resolver")
 ```
 
+B 站首 P 会将公开 BV 号提交给 `vrcbilibili.xn--o8z.tw` 获取 MP4 直链。直链不可用或指定其他分 P 时使用 B 站原生接口。
+
 本地媒体以 Base64 传给协议端，两个服务无需共享文件目录。视频合并需要 FFmpeg，抖音签名需要 Node.js。可选的 render 扩展提供评论图片渲染。
 
 ### 🛠️ 外部依赖变更

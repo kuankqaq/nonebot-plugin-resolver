@@ -22,9 +22,9 @@ from nonebot.plugin import PluginMetadata
 from nonebot.rule import to_me
 
 from .config import Config
-from .media import image, download_x_video
+from .media import image, masked_video
 # noinspection PyUnresolvedReferences
-from .constants import COMMON_HEADER, URL_TYPE_CODE_DICT, DOUYIN_VIDEO, GENERAL_REQ_LINK, XHS_REQ_LINK, DY_TOUTIAO_INFO, \
+from .constants import COMMON_HEADER, URL_TYPE_CODE_DICT, DOUYIN_VIDEO, XHS_REQ_LINK, DY_TOUTIAO_INFO, \
     BILIBILI_HEADER, NETEASE_API_CN, NETEASE_TEMP_API, NETEASE_TEMP_API_FALLBACK, VIDEO_MAX_MB, \
     WEIBO_SINGLE_INFO, KUGOU_TEMP_API
 from .core.acfun import parse_url, download_m3u8_videos, parse_m3u8, merge_ac_file_to_mp4
@@ -85,9 +85,9 @@ tik = on_regex(
     r"(www.tiktok.com|vt.tiktok.com|vm.tiktok.com)", priority=1
 )
 acfun = on_regex(r"(acfun.cn)")
-twit = on_regex(
-    r"(?:https?://)?(?:www\.)?x\.com/", priority=1
-)
+X_STATUS = re.compile(r"(?<![\w.])(?:https?://)?(?:www\.)?x\.com/([A-Za-z0-9_]{1,20})/status/(\d+)", re.I)
+twit = on_regex(X_STATUS.pattern, flags=re.I, priority=1)
+x_video_slot = asyncio.Semaphore(1)
 xhs = on_regex(
     r"(xhslink.com|xiaohongshu.com)", priority=1
 )
@@ -703,58 +703,40 @@ async def ac(event: MessageEvent) -> None:
 @resolve_handler
 @resolve_controller
 async def twitter(bot: Bot, event: MessageEvent):
-    """
-        X解析
-    :param bot:
-    :param event:
-    :return:
-    """
-    msg: str = str(event.message).strip()
-    x_url = re.search(r"https?:\/\/x.com\/[0-9-a-zA-Z_]{1,20}\/status\/([0-9]*)", msg)[0]
-
-    x_url = GENERAL_REQ_LINK.replace("{}", x_url)
-
-    # 内联一个请求
-    def x_req(url):
-        return httpx.get(url, headers={
-            'Accept': 'ext/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,'
-                      'application/signed-exchange;v=b3;q=0.7',
-            'Accept-Encoding': 'gzip, deflate',
-            'Accept-Language': 'zh-CN,zh;q=0.9',
-            'Host': '47.99.158.118',
-            'Proxy-Connection': 'keep-alive',
-            'Upgrade-Insecure-Requests': '1',
-            'Sec-Fetch-User': '?1',
-            **COMMON_HEADER
-        })
-
-    x_data: object = x_req(x_url).json()['data']
-
-    if x_data is None:
-        x_url = x_url + '/photo/1'
-        logger.info(x_url)
-        x_data = x_req(x_url).json()['data']
-
-    x_url_res = x_data['url']
-
-    await twit.send(Message(f"{GLOBAL_NICKNAME}识别：小蓝鸟学习版"))
-
-    # 海外服务器判断
-    proxy = None if IS_OVERSEA else resolver_proxy
-
-    if urlparse(x_url_res).path.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
-        await bot.send(event, image(x_url_res))
+    match = X_STATUS.search(str(event.message))
+    if not match:
         return
-
-    with TemporaryDirectory() as directory:
-        path = Path(directory) / "twitter.mp4"
-        try:
-            await download_x_video(x_url_res, path, proxy)
-        except (httpx.HTTPError, OSError, ValueError, asyncio.TimeoutError) as exc:
-            logger.warning(f"X 视频下载或校验失败：{type(exc).__name__}")
-            await twit.finish("X 视频下载或校验失败，请稍后重试。")
+    account, status = match.groups()
+    proxy = None if IS_OVERSEA else resolver_proxy
+    try:
+        async with httpx.AsyncClient(proxy=proxy, timeout=20) as client:
+            response = await client.get(f"https://api.fxtwitter.com/{account}/status/{status}")
+            response.raise_for_status()
+            tweet = response.json()["tweet"]
+        author = tweet["author"]
+        name = f"{author['name']} (@{author['screen_name']})"
+        text = (tweet.get("text") or "").strip()
+        link = f"https://x.com/{account}/status/{status}"
+        media = tweet.get("media") or {}
+        videos = media.get("videos") or []
+        if not videos:
+            photos = media.get("photos") or []
+            if photos:
+                await bot.send(event, Message([image(photo["url"]) for photo in photos]))
+            else:
+                await bot.send(event, f"{name}\n{text}\n{link}")
             return
-        await auto_video_send(event, str(path))
+        async with x_video_slot:
+            with TemporaryDirectory() as directory:
+                video_segment = await masked_video(videos[0]["url"], Path(directory), proxy)
+            nodes = [
+                MessageSegment.node(int(bot.self_id), name, Message(f"{text}\n\n{link}".strip())),
+                MessageSegment.node(int(bot.self_id), name, Message(video_segment)),
+            ]
+            await send_forward_both(bot, event, nodes)
+    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError) as exc:
+        logger.warning(f"X 解析或遮罩处理失败：{type(exc).__name__}")
+        await twit.finish("X 解析或视频处理失败，请稍后重试。")
 
 
 @xhs.handle()
